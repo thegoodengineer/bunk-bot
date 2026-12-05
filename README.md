@@ -1,6 +1,8 @@
-# WhatsApp Group Bot
+# Bunk Bot
 
-A bot you can add to any WhatsApp group. It runs on a normal WhatsApp number (use a spare SIM, not your main one) linked like WhatsApp Web.
+A WhatsApp bot that posts a **Bunk today?** Yes/No poll in your group every Wednesday, Thursday and Friday at 7:00 AM IST — plus a handful of useful group commands and optional Claude AI replies.
+
+It runs on a normal WhatsApp number (use a spare SIM, not your main one) linked like WhatsApp Web.
 
 ## Setup
 
@@ -81,7 +83,7 @@ Options: `group: true` (groups only), `admin: true` (admins only). `run` gets `{
 
 ## Keeping it running 24/7
 
-Your laptop has to stay on, or you can run it on a small VPS / Railway / Render with a persistent disk for `auth/`. With pm2: `npm i -g pm2 && pm2 start bot.js --name wa-bot`.
+Your laptop has to stay on, or you can run it on a small VPS / Railway / Render with a persistent disk for `auth/`. With pm2: `npm i -g pm2 && pm2 start bot.js --name bunk-bot`.
 
 ## Heads-up
 

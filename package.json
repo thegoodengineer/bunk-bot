@@ -1,7 +1,7 @@
 {
-  "name": "whatsapp-group-bot",
+  "name": "bunk-bot",
   "version": "1.0.0",
-  "description": "WhatsApp group bot with commands and Claude AI replies",
+  "description": "WhatsApp bot that posts a Bunk today? poll in groups on Wed-Fri at 7 AM IST",
   "main": "bot.js",
   "scripts": {
     "start": "node bot.js"
