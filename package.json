@@ -1,0 +1,22 @@
+{
+  "name": "whatsapp-group-bot",
+  "version": "1.0.0",
+  "description": "WhatsApp group bot with commands and Claude AI replies",
+  "main": "bot.js",
+  "scripts": {
+    "start": "node bot.js"
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "baileys": "^7.0.1",
+    "dotenv": "^18.0.10",
+    "pino": "^10.4.0",
+    "qrcode-terminal": "^0.12.0"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  }
+}
