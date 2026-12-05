@@ -11,12 +11,22 @@ import makeWASocket, {
 import qrcode from 'qrcode-terminal';
 import pino from 'pino';
 import Anthropic from '@anthropic-ai/sdk';
+import cron from 'node-cron';
+import { readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 
 const PREFIX = process.env.PREFIX || '!';
 const BOT_NAME = process.env.BOT_NAME || 'GroupBot';
 const ALLOW_DMS = process.env.ALLOW_DMS === 'true';
 const WELCOME = process.env.WELCOME !== 'false';
 const MODEL = process.env.ANTHROPIC_MODEL || 'claude-haiku-5-5';
+
+// Bunk poll: Wed, Thu, Fri at 7:00 AM IST by default.
+const BUNK_CRON = process.env.BUNK_CRON || '0 7 * * 3,4,5';
+const BUNK_TZ = process.env.BUNK_TZ || 'Asia/Kolkata';
+const BUNK_QUESTION = process.env.BUNK_QUESTION || 'Bunk today?';
+// Resolved against this file, not the cwd, so pm2/systemd can start it anywhere.
+const GROUPS_FILE = fileURLToPath(new URL('groups.json', import.meta.url));
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'silent' });
 const ai = process.env.ANTHROPIC_API_KEY ? new Anthropic() : null;
@@ -77,6 +87,54 @@ async function askClaude(chat, sender, question) {
   return reply || '🤔';
 }
 
+// ---------- bunk poll ----------
+// The live socket, kept here so the scheduler survives reconnects.
+let liveSock = null;
+let bunkTask = null;
+
+const fmtRun = (d) =>
+  d ? d.toLocaleString('en-IN', { timeZone: BUNK_TZ, dateStyle: 'medium', timeStyle: 'short' }) : 'not scheduled';
+
+async function loadGroups() {
+  try {
+    const data = JSON.parse(await readFile(GROUPS_FILE, 'utf8'));
+    return Array.isArray(data) ? data.filter((j) => typeof j === 'string') : [];
+  } catch (err) {
+    if (err.code !== 'ENOENT') console.error('Could not read groups.json:', err.message);
+    return [];
+  }
+}
+
+const saveGroups = (groups) => writeFile(GROUPS_FILE, `${JSON.stringify(groups, null, 2)}\n`);
+
+const sendBunkPoll = (sock, chat) =>
+  sock.sendMessage(chat, { poll: { name: BUNK_QUESTION, values: ['Yes', 'No'], selectableCount: 1 } });
+
+async function runBunkPolls() {
+  if (!liveSock) return console.log('Bunk poll skipped — not connected.');
+  const groups = await loadGroups();
+  if (!groups.length) return console.log(`Bunk poll skipped — no groups yet (${PREFIX}bunk on in a group).`);
+  for (const chat of groups) {
+    try {
+      await sendBunkPoll(liveSock, chat);
+      console.log(`📊 Bunk poll sent to ${chat}`);
+    } catch (err) {
+      console.error(`Bunk poll failed for ${chat}:`, err.message);
+    }
+  }
+}
+
+// Scheduled once per process — start() runs again on every reconnect.
+function startScheduler() {
+  if (bunkTask) return;
+  if (!cron.validate(BUNK_CRON)) {
+    console.error(`❌ BUNK_CRON "${BUNK_CRON}" is not a valid cron expression — bunk poll is off.`);
+    return;
+  }
+  bunkTask = cron.schedule(BUNK_CRON, runBunkPolls, { timezone: BUNK_TZ, name: 'bunk-poll', noOverlap: true });
+  console.log(`⏰ Bunk poll: ${BUNK_CRON} (${BUNK_TZ}) · next ${fmtRun(bunkTask.getNextRun())}`);
+}
+
 // ---------- commands ----------
 const commands = {
   help: {
@@ -116,6 +174,39 @@ const commands = {
       await sock.sendMessage(chat, { poll: { name, values: values.slice(0, 12), selectableCount: 1 } });
     },
   },
+  bunk: {
+    desc: `the ${BUNK_QUESTION} poll: on | off | status | now  (on/off/now are admins only)`,
+    group: true,
+    run: async ({ sock, chat, sender, args, reply }) => {
+      const sub = (args.split(/\s+/)[0] || 'status').toLowerCase();
+      const groups = await loadGroups();
+      const isOn = groups.includes(chat);
+
+      if (sub === 'status') {
+        return reply(
+          `*${BUNK_QUESTION}* poll\n` +
+            `${isOn ? '✅ on for this group' : `❌ off — ${PREFIX}bunk on to turn it on`}\n` +
+            `🗓️ ${BUNK_CRON} (${BUNK_TZ})\n` +
+            `⏭️ next: ${fmtRun(bunkTask?.getNextRun() ?? null)}\n` +
+            `👥 ${groups.length} group${groups.length === 1 ? '' : 's'} signed up`,
+        );
+      }
+
+      if (!['on', 'off', 'now'].includes(sub)) return reply(`Usage: ${PREFIX}bunk on | off | status | now`);
+      if (!(await isAdmin(sock, chat, sender))) return reply('Only group admins can do that.');
+
+      if (sub === 'now') return sendBunkPoll(sock, chat);
+
+      if (sub === 'on') {
+        if (isOn) return reply(`Already on. Next: ${fmtRun(bunkTask?.getNextRun() ?? null)}`);
+        await saveGroups([...groups, chat]);
+        return reply(`✅ *${BUNK_QUESTION}* will be posted here.\n⏭️ next: ${fmtRun(bunkTask?.getNextRun() ?? null)}`);
+      }
+
+      if (isOn) await saveGroups(groups.filter((j) => j !== chat));
+      return reply(isOn ? '❌ Bunk poll off for this group.' : 'It was already off.');
+    },
+  },
   groupinfo: {
     desc: 'group name, size and admins',
     group: true,
@@ -148,6 +239,7 @@ async function start() {
     syncFullHistory: false,
   });
 
+  liveSock = sock;
   sock.ev.on('creds.update', saveCreds);
 
   sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
@@ -155,7 +247,10 @@ async function start() {
       console.log('\nScan this QR in WhatsApp → Settings → Linked devices → Link a device:\n');
       qrcode.generate(qr, { small: true });
     }
-    if (connection === 'open') console.log(`✅ ${BOT_NAME} is online as ${sock.user?.id}`);
+    if (connection === 'open') {
+      console.log(`✅ ${BOT_NAME} is online as ${sock.user?.id}`);
+      startScheduler();
+    }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
       if (code === DisconnectReason.loggedOut) {
