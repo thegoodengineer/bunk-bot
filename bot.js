@@ -27,6 +27,10 @@ const BUNK_TZ = process.env.BUNK_TZ || 'Asia/Kolkata';
 const BUNK_QUESTION = process.env.BUNK_QUESTION || 'Bunk today?';
 // Resolved against this file, not the cwd, so pm2/systemd can start it anywhere.
 const GROUPS_FILE = fileURLToPath(new URL('groups.json', import.meta.url));
+// --once: connect, post the poll, exit. For an OS scheduler (Task Scheduler, cron)
+// instead of leaving the bot running all week. Commands don't work in this mode.
+const ONCE = process.argv.includes('--once');
+const ONCE_TIMEOUT_MS = Number(process.env.BUNK_ONCE_TIMEOUT || 90_000);
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'silent' });
 const ai = process.env.ANTHROPIC_API_KEY ? new Anthropic() : null;
@@ -122,6 +126,31 @@ async function runBunkPolls() {
       console.error(`Bunk poll failed for ${chat}:`, err.message);
     }
   }
+}
+
+// --once mode: post, then shut down. Exit code 1 if nothing could be sent.
+async function postThenExit(sock) {
+  let code = 0;
+  try {
+    const groups = await loadGroups();
+    if (!groups.length) {
+      console.error(`❌ No groups registered yet — run ${PREFIX}bunk on in a group first.`);
+      code = 1;
+    } else {
+      await runBunkPolls();
+    }
+  } catch (err) {
+    console.error('Bunk poll run failed:', err.message);
+    code = 1;
+  }
+  // Let Baileys flush the send before we tear the socket down.
+  await new Promise((r) => setTimeout(r, 2000));
+  try {
+    sock.end(undefined);
+  } catch {
+    /* already closed */
+  }
+  process.exit(code);
 }
 
 // Scheduled once per process — start() runs again on every reconnect.
@@ -244,11 +273,16 @@ async function start() {
 
   sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
     if (qr) {
+      if (ONCE) {
+        console.error('❌ Not linked. Run `npm start` once and scan the QR before scheduling --once.');
+        return process.exit(1);
+      }
       console.log('\nScan this QR in WhatsApp → Settings → Linked devices → Link a device:\n');
       qrcode.generate(qr, { small: true });
     }
     if (connection === 'open') {
       console.log(`✅ ${BOT_NAME} is online as ${sock.user?.id}`);
+      if (ONCE) return postThenExit(sock);
       startScheduler();
     }
     if (connection === 'close') {
@@ -256,6 +290,10 @@ async function start() {
       if (code === DisconnectReason.loggedOut) {
         console.log('❌ Logged out. Delete the "auth" folder and run again to re-link.');
         process.exit(1);
+      }
+      if (ONCE) {
+        console.error(`❌ Connection closed (${code}) before the poll went out.`);
+        return process.exit(1);
       }
       console.log(`Connection closed (${code}), reconnecting...`);
       setTimeout(start, 2000);
@@ -318,6 +356,14 @@ async function handle(sock, msg) {
     const clean = text.replace(/@\d+/g, '').trim() || 'hi';
     await reply(await askClaude(chat, name, clean));
   }
+}
+
+// Never let a scheduled --once run hang around waiting for a connection.
+if (ONCE) {
+  setTimeout(() => {
+    console.error(`❌ Gave up after ${Math.round(ONCE_TIMEOUT_MS / 1000)}s — poll not sent.`);
+    process.exit(1);
+  }, ONCE_TIMEOUT_MS);
 }
 
 start();

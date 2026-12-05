@@ -4,7 +4,8 @@
   "description": "WhatsApp bot that posts a Bunk today? poll in groups on Wed-Fri at 7 AM IST",
   "main": "bot.js",
   "scripts": {
-    "start": "node bot.js"
+    "start": "node bot.js",
+    "bunk": "node bot.js --once"
   },
   "author": "",
   "license": "ISC",
